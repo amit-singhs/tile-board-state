@@ -14,17 +14,27 @@ export var DEFAULT_WORKCELL = {
   description: 'SO-101 bench: arms bolted to the back edge, shared board, shared staging',
 
   // The target grid. rows/cols are overridden per job by the design that is sent.
+  //
+  // These come from so101-ros/tools/layout.py, which searches for the largest
+  // board every arm can actually serve. Do not change them by hand: reach is a
+  // ring, not a disc, so a board that looks fine can have unreachable corners.
+  // Re-run that tool after importing the real URDF.
   board: {
-    origin: [-0.09, 0.14],   // middle of cell (0,0)
-    pitch_m: 0.026,          // centre-to-centre spacing
-    tile_size_m: 0.022
+    origin: [0.0, 0.125],    // centre of the board, table metres
+    pitch_m: 0.025,          // centre-to-centre spacing
+    tile_size_m: 0.021
   },
 
-  // Where the loose tiles start out, in front of the board.
+  // Where the loose tiles start out.
+  //
+  // One shared strip does not work: with two arms there is no area clear of the
+  // board that both can reach. Each arm gets its own supply on its own side,
+  // which also removes most midline crossings.
   staging: {
-    centre: [0.0, 0.30],
-    width_m: 0.26,
-    depth_m: 0.12
+    per_arm: true,
+    offset: [0.0, 0.075],    // from the arm's own mount, in the table frame
+    width_m: 0.09,
+    depth_m: 0.05
   },
 
   // Arms register their own mount pose, but these are the defaults for a
@@ -34,8 +44,12 @@ export var DEFAULT_WORKCELL = {
     { x: 0.085, y: 0.0, yaw_deg: 0 }
   ],
 
-  reach_m: 0.40,             // SO-101 working radius; confirm against the URDF
-  travel_height_m: 0.12      // every transit happens in this one plane
+  // The ring the fingertips can actually work in at tile height, NOT the
+  // datasheet reach. The tool hangs below the wrist, so the arm reaches much
+  // further sideways than upwards. so101-ros/tools/envelope.py prints these.
+  reach_m: 0.206,            // outer radius
+  min_reach_m: 0.098,        // inner radius: closer than this it cannot fold
+  travel_height_m: 0.045     // every transit happens in this one plane
 };
 
 export function loadWorkcell(env) {
