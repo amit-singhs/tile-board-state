@@ -1,0 +1,16 @@
+{
+  "name": "tile-board-state-workspace",
+  "version": "1.0.0",
+  "private": true,
+  "description": "board-state: the shared world for the robot tile canvas — board, tiles, leases and the crossing token, as a mimOE mim.",
+  "type": "module",
+  "workspaces": ["mim"],
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "start": "node dev-server/server.js",
+    "mim:build": "npm run build --workspace mim && npm run package --workspace mim",
+    "mim:deploy": "npm run deploy --workspace mim",
+    "test": "node --test test/*.test.mjs"
+  },
+  "license": "MIT"
+}

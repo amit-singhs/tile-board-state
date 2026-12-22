@@ -1,0 +1,13 @@
+{
+  "name": "board-state",
+  "image": "board-state-v1",
+  "env": {
+    "MCM.BASE_API_PATH": "/board-state/v1",
+    "MCM.API_ALIAS": "true",
+    "MCM.MAX_EXECUTION_TIME_SEC": "30",
+    "INSIGHT_API_KEY": "1234",
+    "LEASE_SECONDS": "30",
+    "ARM_OFFLINE_SECONDS": "20",
+    "WORKCELL": ""
+  }
+}

@@ -1,0 +1,4 @@
+package:
+  imageName: board-state
+  imageIndexFilePath: ./build/index.js
+  outputFolder: ./deploy
