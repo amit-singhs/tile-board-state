@@ -327,3 +327,87 @@ work being finished by the survivor, crossing-token exclusion, and the MCP surfa
 ## License
 
 MIT
+
+## The bench: where arms stand, and how big a picture they can build
+
+The arm's reach, not the software, sets the size. Every number below comes
+from `so101-ros/tools/bench.py`, which measures the SO-101 (official URDF and
+meshes) and lays the bench out; board-state, the simulator and the setup sheet
+all read its output (`config/benches.json`, `tile-board-state/mim/src/benches.js`).
+
+| Arms | Largest grid | Board | Table at least | Layout |
+|---|---|---|---|---|
+| 1 | 3×3 | 102 mm | 510 × 500 mm | in front of the board |
+| 2 | 6×6 | 204 mm | 680 × 770 mm | facing each other across it |
+| 3 | 6×6 | 204 mm | 710 × 740 mm | two on one side, one opposite |
+| 4 | 7×7 | 238 mm | 840 × 700 mm | two pairs facing each other |
+
+Why these limits:
+
+- **Tiles sit 34 mm apart.** Measured at tile height, the open moving jaw reaches
+  23.1 mm from the tile's centre and the fixed finger 17.2 mm; the next tile's
+  near edge is pitch − 8 mm away. At 30 mm the jaw would touch it; 34 mm leaves
+  2.9 mm.
+- **An arm works 152–253 mm from its turntable, within ±105° of straight ahead.**
+  Closer it cannot fold down to the tile; further it cannot stretch; behind it
+  the shoulder cannot turn.
+- **No cell or tray slot is within 128 mm of any arm's base.** Another arm's
+  gripper working there would brush this arm's base column.
+- **Every pick and place on every bench clears every parked arm by 37 mm or
+  more** (`test_motion_space`), so an arm waiting for room always gets it.
+
+So past 7×7 the middle of the board is out of reach of any arm standing at its
+edge. More arms on a 6×6 make the build faster, not bigger. A design larger
+than the bench can build is refused before anything moves, saying how many arms
+it would need or that no bench can reach it.
+
+The bench is fixed per number of arms: it builds every size up to its largest,
+centred on the same spot, so nobody re-bolts an arm between designs. The UI
+shows it as a **setup sheet** (Bench card), board-state at `GET /bench`.
+
+**Where arms stand.** board-state stands every simulated arm where the bench for
+the number of arms on it says (the arm's agent then moves its simulator there),
+and re-lays the bench when an arm joins — never during a build. A real arm states
+its measured mount (`--mount-x/--mount-y/--mount-yaw` on its skill server) and
+keeps it; it takes the bench slot nearest to where it stands, and `off_bench_mm`
+in `/state` says how far it is from where the sheet wants it. A fifth arm stands
+by and gets no work.
+
+**Who works which cell.** A cell belongs to the nearest live arm that can reach
+it; another arm takes it only while that one is down. On the two-arm bench
+neither arm reaches the whole board, so if one stops for good its half waits for
+it — handing those cells to an arm that cannot do them would only fail.
+
+`GET /bench[?size=n]` returns the sheet: largest grid, table size, every arm's
+mount and tray, the tiles a design needs, and why a size is refused.
+
+## Two arms never touch
+
+Before every move, the arm's skill server works out the volume the move will
+sweep: its links as capsules (`so101_skills/space.py`), sampled along the exact
+trajectory it is about to follow. The agent asks board-state for that volume
+(`POST /space/reserve`), and board-state grants it only if it stays at least
+12 mm clear of every other arm's current volume. Refused, the arm waits where it
+is and asks again. After the move it settles back to the volume of the pose it
+stopped in (`POST /space/settle`).
+
+Two things make waiting safe rather than a deadlock, and a test checks both:
+
+- a parked arm faces away from the middle of the bench, over its own tray;
+- a place on any cell of an 8x8 board never reaches the other arm, parked or
+  picking from its tray.
+
+An arm that goes offline keeps its last volume. A dead arm is still bolted to
+the bench, wherever it stopped.
+
+## Motion that matches the real arm
+
+Moves are synchronised trapezoids: every joint speeds up, cruises and slows
+down together, within per-joint speed and acceleration limits
+(`config/so101.kinematics.yaml`). The limits were set from video of the team's
+SO-101, where a ~100 degree reach takes about 2.5 s and a short descent about
+1.3 s. The joint limits are the URDF's own.
+
+The skill server publishes the move under way (`GET /state` -> `motion`), and the
+viewer evaluates the same profile every frame, so what you see is the
+trajectory itself rather than polled samples.

@@ -30,13 +30,18 @@ function parseArgs(argv) {
 
 const opts = parseArgs(process.argv.slice(2));
 const storageFile = path.join(root, '.data', `board-${opts.port}.json`);
-if (opts.fresh) { try { fs.unlinkSync(storageFile); } catch { /* nothing to clear */ } }
+if (opts.fresh) {
+  // start from nothing; where a file cannot be deleted, empty it instead
+  try { fs.unlinkSync(storageFile); } catch {
+    try { if (fs.existsSync(storageFile)) fs.writeFileSync(storageFile, '{}'); } catch { /* nothing to clear */ }
+  }
+}
 
 const context = createContext({
   env: {
     INSIGHT_API_KEY: process.env.INSIGHT_API_KEY || '1234',
     LEASE_SECONDS: opts.lease || process.env.LEASE_SECONDS || '30',
-    ARM_OFFLINE_SECONDS: opts.offline || process.env.ARM_OFFLINE_SECONDS || '20',
+    ARM_OFFLINE_SECONDS: opts.offline || process.env.ARM_OFFLINE_SECONDS || '30',
     WORKCELL: process.env.WORKCELL || '',
   },
   storageFile,

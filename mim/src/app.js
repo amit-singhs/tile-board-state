@@ -23,9 +23,11 @@
  */
 import {
   newState, newJob, registerArm, reap, claimNext, renew, complete, release,
-  takeCrossingToken, dropCrossingToken, publicState
+  takeCrossingToken, dropCrossingToken, publicState, restock
 } from './board.js';
-import { loadWorkcell } from './workcell.js';
+import { loadWorkcell, canReach, benchFor, benchSheet, largestGrid } from './workcell.js';
+import { plannedBench, canDoCell } from './board.js';
+import { reserve as reserveSpace, settle as settleSpace, closestPair } from './space.js';
 import { createMcpServer } from './mcp.js';
 import * as discovery from './discovery.js';
 
@@ -37,10 +39,12 @@ function nowSec() { return Date.now() / 1000; }
 
 function opts(env) {
   var lease = parseFloat(env.LEASE_SECONDS);
+  var planned = parseInt(env.BENCH_ARMS, 10);
   var offline = parseFloat(env.ARM_OFFLINE_SECONDS);
   return {
     leaseSeconds: isNaN(lease) || lease <= 0 ? 30 : lease,
-    offlineAfter: isNaN(offline) || offline <= 0 ? 20 : offline
+    offlineAfter: isNaN(offline) || offline <= 0 ? 30 : offline,
+    plannedArms: isNaN(planned) || planned < 1 ? 4 : Math.min(4, planned)
   };
 }
 
@@ -55,14 +59,22 @@ function serialize(fn) {
 }
 
 function load(context) {
+  var workcell = loadWorkcell(context.env || {});
+  workcell.planned_arms = opts(context.env || {}).plannedArms;
   return Promise.resolve(context.storage.getItem(STATE_KEY)).then(function (raw) {
     if (raw) {
       try {
         var s = JSON.parse(raw);
-        if (s && s.schema === 1) return s;
+        if (s && s.schema === 1) {
+          // Bench geometry is deployment configuration, not state. Always take
+          // the current one, or redeploying with a new board or staging layout
+          // would silently keep the old numbers.
+          s.workcell = workcell;
+          return s;
+        }
       } catch (e) { /* fall through and start clean */ }
     }
-    return newState(loadWorkcell(context.env || {}));
+    return newState(workcell);
   });
 }
 
@@ -90,6 +102,25 @@ function withState(context, fn) {
 /* ───────────────────────────── operations ───────────────────────────── */
 
 /** One object with every operation, shared by the HTTP routes and the MCP tools. */
+/** Cells of a job no arm could ever do on this bench, present or yet to join. */
+function unreachableCells(s, job) {
+  var bench = plannedBench(s.workcell);
+  var safe = (bench.safe_cells || {})[String(job.size)];
+  var out = [];
+  for (var i = 0; i < job.cells.length; i++) {
+    if (!job.cells[i].colour) continue;
+    var ok = false;
+    for (var k = 0; k < bench.arm_layout.length && !ok; k++) {
+      var arm = null;
+      Object.keys(s.arms).forEach(function (id) { if (s.arms[id].bench_slot === k) arm = s.arms[id]; });
+      if (arm) ok = canDoCell(s.workcell, job, arm, i);
+      else ok = safe ? safe[k].indexOf(i) >= 0 : canReach(s.workcell, { mount: bench.arm_layout[k].mount }, job.cells[i].at);
+    }
+    if (!ok) out.push(i);
+  }
+  return out;
+}
+
 function operations(context) {
   var o = opts(context.env || {});
   return {
@@ -98,7 +129,27 @@ function operations(context) {
     },
     startJob: function (design) {
       return withState(context, function (s, t) {
-        s.job = newJob(s.workcell, design, t);
+        // First the bench: an n x n board fits a bench of k arms or it does not,
+        // and the reason is the arm's reach, which no software changes.
+        var count = s.workcell.planned_arms || 4;
+        var sheet = benchSheet(count, design);
+        if (design.size > sheet.max_size) {
+          var e = new Error(sheet.refusal + ' This bench builds grids up to ' + sheet.max_size + '\u00d7' + sheet.max_size + '.');
+          e.refused = true; e.bench = sheet;
+          throw e;
+        }
+        var job = newJob(s.workcell, design, t);
+        // Refuse a design this bench cannot build, up front and in words, rather
+        // than accepting it and leaving the arms to fail at it one tile at a time.
+        var out = unreachableCells(s, job);
+        if (out.length) {
+          var n = design.size;
+          throw new Error(out.length + ' of the ' + job.total + ' tiles in this ' + n + '\u00d7' + n +
+            ' design fall outside every arm\'s reach on this bench, so it cannot be built here. ' +
+            'Check that every arm stands where the bench sheet says (GET /bench).');
+        }
+        s.job = job;
+        restock(s, s.job);               // lay out the loose tiles for every arm
         s.crossing = null;
         s.rev++;
         return { ok: true, id: s.job.id, total: s.job.total, size: s.job.size };
@@ -109,6 +160,12 @@ function operations(context) {
         s.job = null; s.crossing = null; s.rev++;
         return { ok: true };
       });
+    },
+    reserveSpace: function (armId, caps) {
+      return withState(context, function (s, t) { return reserveSpace(s, armId, caps, t); });
+    },
+    settleSpace: function (armId, caps) {
+      return withState(context, function (s, t) { return settleSpace(s, armId, caps, t); });
     },
     registerArm: function (info) {
       return withState(context, function (s, t) { return registerArm(s, info, t); });
@@ -125,14 +182,26 @@ function operations(context) {
     complete: function (armId, token) {
       return withState(context, function (s, t) { return complete(s, armId, token, t); });
     },
-    release: function (armId, token, reason) {
-      return withState(context, function (s, t) { return release(s, armId, token, t, reason); });
+    release: function (armId, token, reason, failed) {
+      return withState(context, function (s, t) { return release(s, armId, token, t, reason, failed); });
     },
     takeCrossing: function (armId) {
       return withState(context, function (s, t) { return takeCrossingToken(s, armId, t, o); });
     },
     dropCrossing: function (armId) {
       return withState(context, function (s) { return dropCrossingToken(s, armId); });
+    },
+    bench: function (size) {
+      return withState(context, function (s) {
+        var count = s.workcell.planned_arms || 4;
+        var out = benchSheet(count, size ? { size: size, cells: [] } : null);
+        out.arms_on_bench = Object.keys(s.arms).map(function (k) {
+          var a = s.arms[k];
+          return { id: a.id, slot: a.bench_slot, fixed: !!a.fixed, standby: !!a.standby,
+                   off_bench_mm: a.off_bench_mm || 0, mount: a.mount };
+        });
+        return out;
+      });
     },
     workcell: function () {
       return withState(context, function (s) { return s.workcell; });
@@ -231,7 +300,11 @@ export function handle(context, req, res) {
   var ok = function (promise, status) {
     return promise.then(
       function (r) { send(res, status || 200, r); },
-      function (e) { send(res, 400, { error: e && e.message ? e.message : String(e) }); }
+      function (e) {
+        var body = { error: e && e.message ? e.message : String(e) };
+        if (e && e.bench) body.bench = e.bench;          // what this bench can do, and what it would take
+        send(res, 400, body);
+      }
     );
   };
 
@@ -250,11 +323,17 @@ export function handle(context, req, res) {
     else if (route === '/arms/claim' && method === 'POST') p = ok(api.claim(body.arm));
     else if (route === '/arms/heartbeat' && method === 'POST') p = ok(api.renew(body.arm, body.lease));
     else if (route === '/arms/complete' && method === 'POST') p = ok(api.complete(body.arm, body.lease));
-    else if (route === '/arms/release' && method === 'POST') p = ok(api.release(body.arm, body.lease, body.reason));
+    else if (route === '/arms/release' && method === 'POST') p = ok(api.release(body.arm, body.lease, body.reason, body.failed));
+    else if (route === '/space/reserve' && method === 'POST') p = ok(api.reserveSpace(body.arm, body.capsules));
+    else if (route === '/space/settle' && method === 'POST') p = ok(api.settleSpace(body.arm, body.capsules));
     else if (route === '/crossing/take' && method === 'POST') p = ok(api.takeCrossing(body.arm));
     else if (route === '/crossing/drop' && method === 'POST') p = ok(api.dropCrossing(body.arm));
     else if (route === '/mesh' && method === 'GET') p = ok(api.mesh());
     else if (route === '/workcell' && method === 'GET') p = ok(api.workcell());
+    else if (route === '/bench' && method === 'GET') {
+      var q = /[?&]size=(\d+)/.exec(req.url || '');
+      p = ok(api.bench(q ? parseInt(q[1], 10) : null));
+    }
     else if (route === '/mcp' && method === 'POST') p = handleMcp(api, req, res);
     else if (route === '/mcp') { send(res, 405, { error: 'Use POST for MCP JSON-RPC requests.' }); p = Promise.resolve(); }
     else if (route === '/healthcheck') {
